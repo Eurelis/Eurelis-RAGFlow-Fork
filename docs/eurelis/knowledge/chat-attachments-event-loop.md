@@ -54,6 +54,11 @@ servait plus aucune autre requête.
 `read_message_files` exécute dans le pool la détection du modèle multimodal (`model_reads_images`) et
 la lecture. Le contenu envoyé au modèle est identique.
 
+La tokenisation du texte des pièces jointes passe aussi par le pool : `message_fit_in` dans
+`async_chat`, le comptage de `prompt_tokens` dans `async_chat_solo` (qui ne tronque pas). Sur 4,5 Mo
+de texte, `message_fit_in` prend 1,8 s en natif et environ 3 s sous émulation amd64 : dans la boucle,
+c'était un dernier blocage de quelques secondes.
+
 ## 4. Comptage des tokens de `async_chat_solo`
 
 Corrigé au passage. Le dernier message devenu multimodal (pages scannées en images) est une liste :
@@ -73,8 +78,6 @@ il sortait de `prompt_tokens`, et les rapports de consommation sous-estimaient c
   travail : non fait, estimé à 1 j à 1,5 j.
 - Le parsing en Python garde le GIL par intervalles : la boucle reste disponible, mais un peu plus
   lente pendant une lecture lourde.
-- `message_fit_in` tokenise le texte des pièces jointes dans la boucle (`async_chat`) : quelques
-  secondes au plus sur plusieurs mégaoctets de texte.
 
 ## 6. Tests
 

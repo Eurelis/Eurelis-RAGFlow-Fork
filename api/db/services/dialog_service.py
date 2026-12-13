@@ -324,8 +324,9 @@ async def async_chat_solo(dialog, messages, stream=True, session_id=None):
     msg = [{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"]
     if attachments and msg:
         msg[-1]["content"] += attachments
-    # Eurelis (AILAB-57) : compté avant le passage en multimodal, qui fait du dernier message une liste.
-    prompt_tk = sum(num_tokens_from_string(m.get("content", "")) for m in msg if isinstance(m.get("content"), str))
+    # Eurelis (AILAB-57) : compté avant le passage en multimodal, qui fait du dernier message une liste,
+    # et hors de la boucle (tout le texte des pièces jointes, sans troncature).
+    prompt_tk = await thread_pool_exec(lambda: sum(num_tokens_from_string(m.get("content", "")) for m in msg if isinstance(m.get("content"), str)))
     if model_config["model_type"] == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
     if stream:
@@ -863,7 +864,8 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
     if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
         prompt4citation = citation_prompt()
     msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
-    used_token_count, msg = message_fit_in(msg, int(max_tokens * 0.95))
+    # Eurelis (AILAB-57) : la tokenisation porte sur tout le texte des pièces jointes (plusieurs Mo) : hors de la boucle.
+    used_token_count, msg = await thread_pool_exec(message_fit_in, msg, int(max_tokens * 0.95))
     if llm_model_config["model_type"] == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
     assert len(msg) >= 2, f"message_fit_in has bug: {msg}"
