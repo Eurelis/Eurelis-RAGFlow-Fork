@@ -1,5 +1,5 @@
 ---
-description: Build et publie l'image Docker Eurelis sur Docker Hub depuis eurelis/main
+description: Build et publie l'image Docker Eurelis (tag versionné seul, sans latest) depuis la ligne vivante eurelis/main-v0.26.3
 allowed-tools: Bash(git log:*), Bash(git tag:*), Bash(git describe:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git fetch:*), Bash(git checkout:*), Bash(git push:*), Bash(git commit:*), Bash(git add:*), Bash(git diff:*), Bash(git merge-base:*), Bash(docker buildx:*), Bash(docker login:*), Bash(docker build:*), Bash(docker info:*), Bash(docker manifest:*), Bash(docker image inspect:*), Bash(docker compose:*), Bash(docker logs:*), Bash(make:*), Bash(curl:*), Bash(cat:*), Bash(grep:*), Read, Edit, AskUserQuestion
 ---
 
@@ -8,7 +8,8 @@ allowed-tools: Bash(git log:*), Bash(git tag:*), Bash(git describe:*), Bash(git 
 Tu es chargé de builder et publier l'image Docker du fork Eurelis de RAGFlow selon la stratégie de `docs/eurelis/guidelines/release-management.md`.
 
 **Règles d'or** :
-- On ne build que depuis `eurelis/main`, avec un tag `vX.Y.Z-eurelis.N`. Jamais de build sans tag.
+- On ne build que depuis la ligne vivante `eurelis/main-v0.26.3` (ou une autre branche `eurelis/main-vX.Y.Z` si l'utilisateur le demande), avec un tag `vX.Y.Z-eurelis.N`. Jamais de build sans tag.
+- **On ne publie que le tag versionné.** Plus de `latest` depuis le 2026-12-09 : il reste figé sur `v0.26.3-eurelis.17` et les déploiements épinglent leur version. Ne jamais proposer de tag flottant (`latest`, `exp`, `exp-pii`).
 - **On ne publie jamais une image dont les tests de non-régression échouent.** Le flux est
   **build local (`--load`) → `/eurelis-ragflow-non-regression-tests` → push** (jamais de `--push` direct).
 
@@ -58,8 +59,8 @@ Après avoir résolu le tag, vérifier :
 1. **Image Docker Hub inexistante** : `docker manifest inspect eurelis/ragflow:TAG 2>/dev/null`. Si la commande **réussit** (image déjà publiée), **arrêter** :
    > ERREUR : l'image `eurelis/ragflow:TAG` existe déjà sur Docker Hub. Incrémentez le numéro de version ou utilisez un tag différent.
 
-2. **Branche correcte** : la branche active (ou le commit checké) doit appartenir à `eurelis/main`. Si ce n'est pas le cas, **arrêter** :
-   > ERREUR : vous devez builder depuis `eurelis/main`. Faites `git checkout eurelis/main`.
+2. **Branche correcte** : la branche active (ou le commit checké) doit appartenir à `eurelis/main-v0.26.3` (`git merge-base --is-ancestor HEAD origin/eurelis/main-v0.26.3`). Si ce n'est pas le cas, **arrêter** :
+   > ERREUR : vous devez builder depuis `eurelis/main-v0.26.3`. Faites `git checkout eurelis/main-v0.26.3`.
 
 3. **Arbre de travail propre** : `git status --porcelain` doit être **vide** — aucun fichier modifié, stagé ou untracked. Le contexte de build Docker embarque le working tree tel quel (`COPY conf conf`, etc.) : tout fichier non commité (config de tests locaux, `conf/llm_factories.patch.json` d'environnement, secrets…) serait silencieusement distribué dans l'image publiée. Si l'arbre n'est pas propre, **arrêter** :
    > ERREUR : l'arbre de travail contient des fichiers non commités ou non stashés — l'image embarquerait un état local non reproductible depuis le tag.
@@ -131,7 +132,7 @@ Si une vérification échoue, **ne pas continuer**.
    ```bash
    git tag TAG HEAD
    git push origin TAG
-   git push origin eurelis/main
+   git push origin eurelis/main-v0.26.3
    ```
    Informer l'utilisateur que le tag a été créé sur le commit incluant le changelog.
 
@@ -154,8 +155,7 @@ Afficher clairement ce qui va être buildé :
 ```
 Tag    : vX.Y.Z-eurelis.N
 Commit : <sha>
-Images : eurelis/ragflow:vX.Y.Z-eurelis.N
-         eurelis/ragflow:latest
+Image  : eurelis/ragflow:vX.Y.Z-eurelis.N   (pas de latest)
 Plateforme : linux/amd64
 ```
 
@@ -172,7 +172,7 @@ On build d'abord **localement** (`--load`, **pas** `--push`) afin de pouvoir **t
 Afficher la commande sur **une seule ligne** (remplacer `TAG` par le tag réel) :
 
 ```
-docker buildx build --builder eurelis-builder --platform linux/amd64 -t eurelis/ragflow:TAG -t eurelis/ragflow:latest --load .
+docker buildx build --builder eurelis-builder --platform linux/amd64 -t eurelis/ragflow:TAG --load .
 ```
 
 Rappeler à l'utilisateur : lancer depuis la **racine du dépôt** ; build de 10 à 30 minutes ; `--load` charge
@@ -213,7 +213,7 @@ Avant toute publication, **valider l'image fraîchement buildée** via la comman
 **Uniquement après des tests verts.** L'image étant déjà buildée localement, afficher la commande de push :
 
 ```
-docker push eurelis/ragflow:TAG && docker push eurelis/ragflow:latest
+docker push eurelis/ragflow:TAG
 ```
 
 Rappeler que cette étape **publie sur Docker Hub** (irréversible sauf suppression manuelle).
@@ -222,12 +222,13 @@ Rappeler que cette étape **publie sur Docker Hub** (irréversible sauf suppress
 
 ## RAPPORT FINAL
 
-Une fois les **tests verts** (étape 3) **et** le push effectué (étape 4), les images sont disponibles sur Docker Hub :
+Une fois les **tests verts** (étape 3) **et** le push effectué (étape 4), l'image est disponible sur Docker Hub :
 
 ```
 docker pull eurelis/ragflow:TAG
-docker pull eurelis/ragflow:latest
 ```
+
+Les déploiements épinglent ce tag (Helm Synerga : `ragflow.image.tag`, Ansible : `ragflow.image`).
 
 Procédure de mise à jour d'une instance existante :
 
@@ -248,7 +249,7 @@ Procédure de mise à jour d'une instance existante :
 | Tag paramètre absent en git | Mise à jour changelog → commit → création tag + push |
 | Tag paramètre ≠ HEAD, refus de checkout | Arrêt propre |
 | Aucun tag eurelis sur HEAD (sans paramètre) | Arrêt — afficher la commande de tag ou l'usage avec paramètre |
-| Commit non issu de eurelis/main | Arrêt — demander checkout |
+| Commit non issu de eurelis/main-v0.26.3 | Arrêt — demander checkout |
 | Arbre de travail sale (fichiers modifiés ou untracked) | Arrêt — `git stash push -u` avant build, `git stash pop` après |
 | Docker non démarré | Arrêt — demander démarrage |
 | Builder eurelis-builder absent | Arrêt — afficher la commande de création |

@@ -13,8 +13,13 @@ status: reference
 | Branche               | Rôle                             |
 |-----------------------|----------------------------------|
 | `main`                | Upstream RAGFlow (lecture seule) |
-| `eurelis/main`        | Branche principale Eurelis       |
+| `eurelis/main`        | Branche principale Eurelis (ligne v0.27, abandonnée depuis le 2026-11-08) |
+| `eurelis/main-vX.Y.Z` | Maintenance d'une base upstream figée : `eurelis/main-v0.26.3` est la **seule ligne vivante** |
 | `eurelis/feature/xxx` | Développements en cours          |
+
+Les versions RAGFlow v1 et suivantes (socle Go) ne sont pas construites depuis ce dépôt : les tags
+`v1.*-eurelis.*` sont réservés au dépôt `Eurelis/Cetim-RAGFlow-Fork`. Aucune compatibilité n'est
+prévue entre les modifications de la ligne v0.x (Python) et v1+.
 
 ### Workflow
 
@@ -51,20 +56,33 @@ Exemples :
 
 ### Créer une release
 
+Sur la ligne vivante (`eurelis/main-v0.26.3`) ; remplacer la branche si besoin.
+
 ```bash
-# 1. S'assurer que eurelis/main est à jour et poussé
-git checkout eurelis/main
-git push origin eurelis/main
+# 1. S'assurer que la branche est à jour et poussée
+git checkout eurelis/main-v0.26.3
+git push origin eurelis/main-v0.26.3
 
-# 2. Mettre à jour CHANGELOG-EURELIS.md et commiter
-git add CHANGELOG-EURELIS.md
-git commit -m "docs: changelog vX.Y.Z-eurelis.N"
-git push origin eurelis/main
+# 2. Mettre à jour CHANGELOG_EURELIS.md et commiter
+git add CHANGELOG_EURELIS.md
+git commit -m "chore(eurelis): update CHANGELOG_EURELIS.md for vX.Y.Z-eurelis.N"
+git push origin eurelis/main-v0.26.3
 
-# 3. Créer et pousser le tag
-git tag vX.Y.Z-eurelis.N eurelis/main
+# 3. Créer et pousser le tag (sur le commit du changelog)
+git tag vX.Y.Z-eurelis.N eurelis/main-v0.26.3
 git push origin vX.Y.Z-eurelis.N
 ```
+
+### Branches de maintenance `eurelis/main-vX.Y.Z`
+
+- **Création** : à partir du dernier tag Eurelis de la base concernée
+  (`git switch -c eurelis/main-v0.26.3 v0.26.3-eurelis.12`).
+- **Correctifs** : brancher depuis la branche de maintenance et y merger en `--no-ff`. Pas de
+  report sur `eurelis/main` (ligne v0.27 abandonnée).
+- **Pas de sync upstream** : la base `X.Y.Z` d'une branche de maintenance ne bouge jamais.
+- **Versioning** : les tags continuent la séquence de la base (`v0.26.3-eurelis.13`, …).
+- **Changelog** : l'entrée de chaque release est commitée sur la branche de maintenance (le tag
+  doit pointer sur un commit qui la contient).
 
 > Si le tag doit être déplacé (ex. commit ajouté après la pose du tag) :
 > ```bash
@@ -89,7 +107,7 @@ Après une sync avec une nouvelle version upstream, incrémenter `X.Y.Z` et reme
 
 ### CHANGELOG
 
-Le fichier `CHANGELOG-EURELIS.md` à la racine du projet documente uniquement les modifications Eurelis (hors commits upstream).
+Le fichier `CHANGELOG_EURELIS.md` à la racine du projet documente uniquement les modifications Eurelis (hors commits upstream).
 
 Structure d'une entrée :
 
@@ -110,7 +128,8 @@ Basé sur RAGFlow `vX.Y.Z`.
 
 - Docker Desktop ≥ 24.0.0 avec **16 GB de RAM** alloués minimum
 - Être connecté à Docker Hub : `docker login`
-- Tag git posé sur `eurelis/main` (voir section *Créer une release*)
+- Tag git posé sur la branche de la release (voir section *Créer une release*)
+- Arbre de travail propre (`git status --porcelain` vide) : le contexte de build embarque le working tree
 
 ### Première fois : créer le builder multi-platform
 
@@ -130,19 +149,33 @@ uv run download_deps.py
 docker build -f Dockerfile.deps -t infiniflow/ragflow_deps .
 ```
 
-### Build et push
+### Tags d'images : versions épinglées, pas de `latest`
+
+Décision du 2026-12-09 : **chaque release ne publie que son tag versionné**
+`eurelis/ragflow:vX.Y.Z-eurelis.N`, et les déploiements épinglent cette version.
+
+- `latest` n'est plus mis à jour. Il reste figé sur `v0.26.3-eurelis.17`
+  (`sha256:2a3d0d1725c6…`) et n'est pas supprimé.
+- `exp` et `exp-pii` (mai-juin 2026, ligne v0.25.6) sont figés aussi : ne pas les réutiliser.
+- Les pré-releases gardent le suffixe `-exp.M` (`vX.Y.Z-eurelis.N-exp.M`).
+- Un tag déjà publié n'est jamais republié : incrémenter `N` (ou `M`).
+
+### Build, tests, push
+
+On construit d'abord **en local**, on valide l'image avec la suite de non-régression, puis on
+pousse. Jamais de `--push` direct.
 
 ```bash
-docker buildx build \
-  --builder eurelis-builder \
-  --platform linux/amd64 \
-  -t eurelis/ragflow:vX.Y.Z-eurelis.N \
-  -t eurelis/ragflow:latest \
-  --push \
-  .
+# 1. Build local (image chargée dans Docker, pas publiée)
+docker buildx build --builder eurelis-builder --platform linux/amd64 -t eurelis/ragflow:vX.Y.Z-eurelis.N --load .
+
+# 2. Gate de non-régression sur l'image chargée (cf. /eurelis-ragflow-non-regression-tests)
+RAGFLOW_TEST_IMAGE=eurelis/ragflow:vX.Y.Z-eurelis.N make -C test/eurelis e2e
+
+# 3. Publication, seulement si le gate est vert
+docker push eurelis/ragflow:vX.Y.Z-eurelis.N
 ```
 
-> Le flag `--push` envoie directement sur Docker Hub sans stocker l'image en local.
 > Le flag `--no-cache` peut être ajouté pour forcer un build complet (plus long).
 
 ### Support ARM64
