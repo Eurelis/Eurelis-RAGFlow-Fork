@@ -163,3 +163,20 @@ def test_inconsistent_provider_usage_is_ignored(slow_files, bundle):
     bundle.mdl.last_usage = {"prompt_tokens": 3210, "completion_tokens": 12, "total_tokens": 99}
     usage = asyncio.run(_collect(ds.async_chat_solo(_dialog(), _messages(), stream=False)))[-1]["usage"]
     assert usage["prompt_tokens"] == ds.num_tokens_from_string("Résume ces déclarations." + ATTACHMENT_TEXT)
+
+
+def test_chat_solo_token_count_does_not_block_the_event_loop(bundle, monkeypatch):
+    """Le comptage porte sur tout le texte des pièces jointes (plusieurs Mo en prod) : hors de la boucle aussi."""
+    monkeypatch.setattr(FileService, "get_files", staticmethod(lambda files, raw=False, layout_recognize=None, vision=True: [ATTACHMENT_TEXT]))
+    monkeypatch.setattr(ds, "model_reads_images", lambda tenant_id, llm_id: True)
+    real_count = ds.num_tokens_from_string
+
+    def slow_count(text):
+        if len(text) > 1000:  # le prompt avec pièces jointes, pas la réponse
+            time.sleep(READ_SECONDS)
+        return real_count(text)
+
+    monkeypatch.setattr(ds, "num_tokens_from_string", slow_count)
+    ticks, answers = asyncio.run(_ticks_during(_collect(ds.async_chat_solo(_dialog(), _messages(), stream=False))))
+    assert ticks >= (READ_SECONDS / TICK) / 2, f"boucle bloquée pendant le comptage des tokens : {ticks} tours"
+    assert answers[-1]["usage"]["prompt_tokens"] == real_count("Résume ces déclarations." + ATTACHMENT_TEXT)
