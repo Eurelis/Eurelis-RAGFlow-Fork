@@ -35,6 +35,7 @@ from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.eurelis_prompt_template import render_prompt_template
 from api.db.services.eurelis_scanned_pdf import model_reads_images  # Eurelis (AILAB-52)
+from common.misc_utils import thread_pool_exec  # Eurelis (AILAB-57)
 from api.db.services.langfuse_service import TenantLangfuseService
 from api.db.services.llm_service import LLMBundle
 from api.db.services import eurelis_usage_log  # Eurelis — usage_log helpers (query embedding + search)
@@ -312,12 +313,7 @@ async def async_chat_solo(dialog, messages, stream=True, session_id=None):
     chat_mdl = LLMBundle(dialog.tenant_id, model_config, langfuse_session_id=session_id)
     factory = model_config.get("llm_factory", "") if model_config else ""
     if "files" in messages[-1]:
-        if model_config["model_type"] == "chat":
-            # Eurelis (AILAB-52) : pages des PDF scannés en images seulement si le modèle les lit.
-            vision = model_reads_images(dialog.tenant_id, dialog.llm_id or model_config.get("llm_name"))
-            text_attachments, image_attachments = split_file_attachments(messages[-1]["files"], vision=vision)
-        else:
-            text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
+        text_attachments, image_attachments, image_files = await read_message_files(dialog, messages[-1]["files"], model_config)
         attachments = "\n\n".join(text_attachments)
 
     prompt_config = dialog.prompt_config
@@ -328,9 +324,10 @@ async def async_chat_solo(dialog, messages, stream=True, session_id=None):
     msg = [{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"]
     if attachments and msg:
         msg[-1]["content"] += attachments
+    # Eurelis (AILAB-57) : compté avant le passage en multimodal, qui fait du dernier message une liste.
+    prompt_tk = sum(num_tokens_from_string(m.get("content", "")) for m in msg if isinstance(m.get("content"), str))
     if model_config["model_type"] == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
-    prompt_tk = sum(num_tokens_from_string(m.get("content", "")) for m in msg if isinstance(m.get("content"), str))
     if stream:
         if model_config["model_type"] == "chat":
             stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting)
@@ -354,9 +351,7 @@ async def async_chat_solo(dialog, messages, stream=True, session_id=None):
             "prompt": "",
             "created_at": time.time(),
             "usage": {
-                "prompt_tokens": prompt_tk,
-                "completion_tokens": tk_num,
-                "total_tokens": prompt_tk + tk_num,
+                **eurelis_usage_log.chat_call_usage(chat_mdl, prompt_tk, tk_num),  # Eurelis (AILAB-57)
                 "duration_ms": duration_ms,
                 "model": chat_mdl.model_config.get("llm_name", ""),
                 "provider": chat_mdl.model_config.get("llm_factory", ""),
@@ -379,9 +374,7 @@ async def async_chat_solo(dialog, messages, stream=True, session_id=None):
             "prompt": "",
             "created_at": time.time(),
             "usage": {
-                "prompt_tokens": prompt_tk,
-                "completion_tokens": tk_num,
-                "total_tokens": prompt_tk + tk_num,
+                **eurelis_usage_log.chat_call_usage(chat_mdl, prompt_tk, tk_num),  # Eurelis (AILAB-57)
                 "duration_ms": duration_ms,
                 "model": chat_mdl.model_config.get("llm_name", ""),
                 "provider": chat_mdl.model_config.get("llm_factory", ""),
@@ -418,6 +411,28 @@ def get_models(dialog, trace_context=None, langfuse_session_id=None):
         default_tts_model_config = get_tenant_default_model_by_type(dialog.tenant_id, LLMType.TTS)
         tts_mdl = LLMBundle(dialog.tenant_id, default_tts_model_config, trace_context=trace_context, langfuse_session_id=langfuse_session_id)
     return kbs, embd_mdl, rerank_mdl, chat_mdl, tts_mdl
+
+
+async def read_message_files(dialog, files: list[dict], model_config: dict) -> tuple[list[str], list[str], list]:
+    """Eurelis (AILAB-57) : lit les pièces jointes d'un message hors de la boucle asyncio.
+
+    La lecture (stockage objet, parsing des PDF, rendu des pages scannées) est synchrone et peut durer
+    plusieurs minutes quand le Shield renvoie toutes les pièces jointes de la session. Exécutée dans la
+    boucle, elle figeait tout le serveur (sonde de vie en échec, conteneur tué, 502 pour tous).
+
+    Renvoie (textes, images en data URI pour un modèle `chat`, images brutes pour un modèle `image2text`).
+    """
+
+    def read():
+        if model_config["model_type"] == "chat":
+            # Eurelis (AILAB-52) : pages des PDF scannés en images seulement si le modèle les lit.
+            vision = model_reads_images(dialog.tenant_id, dialog.llm_id or model_config.get("llm_name"))
+            texts, images = split_file_attachments(files, vision=vision)
+            return texts, images, []
+        texts, image_files = split_file_attachments(files, raw=True)
+        return texts, [], image_files
+
+    return await thread_pool_exec(read)
 
 
 def split_file_attachments(files: list[dict] | None, raw: bool = False, vision: bool = True) -> tuple[list[str], list[str] | list[dict]]:
@@ -649,12 +664,7 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
     if "doc_ids" in messages[-1]:
         attachments = [doc_id for doc_id in messages[-1]["doc_ids"] if doc_id]
     if "files" in messages[-1]:
-        if llm_model_config["model_type"] == "chat":
-            # Eurelis (AILAB-52) : pages des PDF scannés en images seulement si le modèle les lit.
-            vision = model_reads_images(dialog.tenant_id, dialog.llm_id or llm_model_config.get("llm_name"))
-            text_attachments, image_attachments = split_file_attachments(messages[-1]["files"], vision=vision)
-        else:
-            text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
+        text_attachments, image_attachments, image_files = await read_message_files(dialog, messages[-1]["files"], llm_model_config)
         attachments_ = "\n\n".join(text_attachments)
 
     prompt_config = dialog.prompt_config

@@ -136,3 +136,19 @@ async def log_search_completion(*, user_id, resource_id, prompt_text, completion
         provider=provider,
         duration=duration_ms,
     )
+
+
+def chat_call_usage(chat_mdl, prompt_tokens: int, completion_tokens: int) -> dict:
+    """Eurelis (AILAB-57) : tokens d'un appel de chat pour `usage`.
+
+    Prend l'usage renvoyé par le fournisseur (`mdl.last_usage`) quand il est cohérent : il compte les
+    images, le prompt système et le texte des pièces jointes. Sinon (fournisseur sans usage, stream sans
+    bloc d'usage), garde l'estimation locale sur le texte.
+    """
+    usage = getattr(getattr(chat_mdl, "mdl", None), "last_usage", None) or {}
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    total = int(usage.get("total_tokens") or 0)
+    if total > 0 and prompt + completion == total:
+        return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+    return {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens}
