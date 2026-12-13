@@ -1,4 +1,4 @@
-# Eurelis — helper : PDF synthétiques (balance en colonnes, texte simple, scans, PDF mixte).
+# Eurelis — helper : PDF synthétiques (balance en colonnes, texte simple, scans, PDF mixte, texte dense).
 # Fichier propre au fork Eurelis, absent de l'upstream RAGFlow.
 #
 # Générés à la volée (reportlab) : aucune donnée client n'est committée (AILAB-45).
@@ -280,5 +280,23 @@ def text_over_background_pdf() -> bytes:
         c.drawString(60, y, line)
         y -= 18
     c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def dense_text_pdf(pages: int, tag: str = "") -> bytes:
+    """PDF texte de `pages` pages pleines (60 lignes), pour une lecture de pièce jointe longue.
+
+    `tag` rend chaque fichier unique (en tête de chaque page) sans changer le temps de lecture.
+    """
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    line = "Declaration de TVA, ligne {n:02d} : base 12 345,67 EUR, taux 20 %, montant du 2 469,13 EUR."
+    for page in range(1, pages + 1):
+        c.setFont("Helvetica", 8)
+        c.drawString(40, 810, f"{tag} page {page}")
+        for n in range(60):
+            c.drawString(40, 795 - n * 12.5, line.format(n=n))
+        c.showPage()
     c.save()
     return buf.getvalue()
