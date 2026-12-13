@@ -13,7 +13,7 @@ Basé sur RAGFlow `v0.26.3`. Un correctif de disponibilité pour la prod Synerga
 
   **Cause** : `split_file_attachments` (stockage objet, parsing, rendu des pages scannées d'AILAB-52) était appelée de façon synchrone dans la coroutine, donc dans le thread de la boucle asyncio. Le Shield renvoyant toutes les pièces jointes de la session à chaque tour (AILAB-41), le blocage s'allongeait au fil de la conversation.
 
-  **Correctif** : `read_message_files` exécute la détection du modèle multimodal et la lecture dans le pool de threads (`thread_pool_exec`). Le contenu transmis au modèle est inchangé. Les agents (`Canvas.get_files_async`, `UserFillUp`) lisaient déjà hors de la boucle.
+  **Correctif** : `read_message_files` exécute la détection du modèle multimodal et la lecture dans le pool de threads (`thread_pool_exec`). La tokenisation du texte des pièces jointes y passe aussi : `message_fit_in` dans `async_chat` (1,8 s en natif sur 4,5 Mo de texte) et le comptage de `prompt_tokens` dans `async_chat_solo`. Le contenu transmis au modèle est inchangé. Les agents (`Canvas.get_files_async`, `UserFillUp`) lisaient déjà hors de la boucle.
 - **Tokens d'entrée sous-comptés dans `async_chat_solo`** (assistant sans base de connaissances ; `eurelis_usage_log.chat_call_usage`). Depuis `eurelis.17`, un dernier message devenu multimodal (pages scannées en images) sortait du comptage : son texte, pièces jointes comprises, manquait dans `usage_log`. L'usage renvoyé par le fournisseur est désormais pris quand il est cohérent (il compte aussi les images et le prompt système) ; sinon, le texte est compté avant le passage en multimodal.
 
   Documentation : `docs/eurelis/knowledge/chat-attachments-event-loop.md`.
@@ -22,13 +22,14 @@ Basé sur RAGFlow `v0.26.3`. Un correctif de disponibilité pour la prod Synerga
 - **Images Docker : versions épinglées, plus de `latest`** (décision du 2026-12-09). Chaque release ne publie que `eurelis/ragflow:vX.Y.Z-eurelis.N`. `latest` reste figé sur `v0.26.3-eurelis.17` et n'est pas supprimé. Les tags `v1.*-eurelis.*` (RAGFlow v1+, socle Go) sont réservés au dépôt `Eurelis/Cetim-RAGFlow-Fork`. Procédure à jour : `docs/eurelis/guidelines/release-management.md` (ligne de maintenance `eurelis/main-v0.26.3`, build `--load` puis gate puis push) et `/eurelis-ragflow-build-and-publish`.
 
 ### Tests
-- **Unitaires — pièces jointes hors de la boucle** (`test/eurelis/unit/test_chat_attachments_off_loop.py`, 8 tests sans stack). La lecture est simulée lente et synchrone (0,6 s) ; une tâche concurrente doit continuer de tourner pendant `async_chat_solo` (stream et non-stream) et `async_chat`. Mode `image2text` (images brutes). Comptage des tokens : texte d'un message multimodal conservé, usage du fournisseur préféré quand il est cohérent, ignoré sinon. Les 8 sont rouges sans le correctif.
+- **Unitaires — pièces jointes hors de la boucle** (`test/eurelis/unit/test_chat_attachments_off_loop.py`, 9 tests sans stack). La lecture est simulée lente et synchrone (0,6 s) ; une tâche concurrente doit continuer de tourner pendant `async_chat_solo` (stream et non-stream) et `async_chat`. Mode `image2text` (images brutes). Comptage des tokens : texte d'un message multimodal conservé, usage du fournisseur préféré quand il est cohérent, ignoré sinon ; comptage lent simulé sans bloquer la boucle. Les 9 sont rouges sans le correctif.
 - **E2E — serveur disponible pendant la lecture** (`test/eurelis/eurelis_fixes/test_chat_attachments_server_responsive_e2e.py`, `p1`). 6 PDF texte synthétiques de 150 pages envoyés au chat de référence ; pendant leur lecture, `/system/ping` doit répondre en moins de 3 s et la session d'une autre conversation en moins de 10 s (sa requête base de données partage le GIL avec le parsing).
 
   | Image | Lecture des PJ | Ping, max | Autre conversation, max |
   | --- | --- | --- | --- |
   | `eurelis.17` | 54 s | bloqué | **44 s** (rouge) |
-  | `eurelis.17` + correctif | 45 à 48 s | 0,2 à 0,4 s | 2 à 4 s (vert) |
+  | `eurelis.18` sans `message_fit_in` hors boucle | 46 à 51 s | 0,2 à **3,04 s** | 2 à 3 s (ping rouge au gate) |
+  | `eurelis.18` | 45 à 58 s | 0,2 à 0,45 s | 1,8 à 2,4 s (vert) |
 - **Unitaires — recyclage des conteneurs de la sandbox** (`test/eurelis/unit/test_sandbox_container_recycling.py`, 3 tests sans Docker). Non-régression d'AILAB-21 (`eurelis.15`), seul correctif des `.15` à `.17` qui n'avait pas de test. Le module `core.container` de l'executor manager est chargé depuis `agent/sandbox/executor_manager` ; Docker est remplacé par un faux qui enregistre les commandes.
   - Le conteneur rendu, même en état de marche, est supprimé (`docker rm -f`) puis recréé sous le même nom avant de revenir au pool.
   - Il n'est jamais disponible avant la fin de la recréation, et `release_container` rend la main sans l'attendre.
@@ -36,7 +37,7 @@ Basé sur RAGFlow `v0.26.3`. Un correctif de disponibilité pour la prod Synerga
 
   Les 3 tests sont rouges sans le correctif. Ils vérifient le code du gestionnaire, pas l'isolation réelle sous gVisor : l'executor manager tourne hors de l'image `eurelis/ragflow`, le gate e2e ne l'exerce pas.
 
-Suite complète sur stack de test (image `eurelis.17` + les 2 fichiers runtime d'AILAB-57) : **287 passed, 3 skipped** (attendus : vision, Bedrock réel, image de chunk). Un premier passage avait un échec (`test_chat_llm_isolated`) dû à un chat de test laissé par un run interrompu (nom en double), vert après nettoyage.
+Suite complète sur stack de test (image `eurelis.18` + `dialog_service.py` final, avec `message_fit_in` hors de la boucle) : **288 passed, 3 skipped** (attendus : vision, Bedrock réel, image de chunk). Le premier build de la `.18` (sans `message_fit_in` hors de la boucle) avait échoué au gate : ping à 3,04 s, juste au-dessus du seuil.
 
 ---
 
